@@ -13,9 +13,30 @@
   .agenda { grid-row:1 / span 2; }
   .tag { position:absolute; left:10px; top:8px; z-index:2; font-size:13px; color:var(--muted); background:rgba(8,11,16,.7); padding:3px 8px; border-radius:6px; }
   iframe, img { width:100%; height:100%; border:0; object-fit:contain; background:#080b10; display:block; }
-  .msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--muted); }
+  .msg { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:24px; color:var(--muted); gap:10px; }
   .msg[hidden] { display:none; }
   #clock { position:absolute; right:10px; top:8px; z-index:3; font-size:14px; color:var(--text); background:rgba(8,11,16,.7); padding:3px 8px; border-radius:6px; }
+
+  #cfgBtn {
+    position:absolute; right:10px; top:8px; z-index:4;
+    background:rgba(8,11,16,.7); color:var(--muted); border:1px solid var(--line);
+    border-radius:6px; padding:3px 8px; font-size:12px; cursor:pointer;
+    opacity:0; transition:opacity .2s;
+  }
+  .card:hover #cfgBtn, #cfgBtn:focus { opacity:1; }
+  .login-box {
+    display:flex; flex-direction:column; gap:8px; width:100%; max-width:260px;
+    background:rgba(16,21,29,.95); padding:16px; border-radius:10px; border:1px solid var(--line);
+    cursor:default;
+  }
+  .login-box input {
+    background:#080b10; border:1px solid var(--line); color:var(--text);
+    padding:8px 10px; border-radius:6px; font-size:14px; outline:none;
+  }
+  .login-box button {
+    background:var(--accent); color:#080b10; border:0; padding:8px;
+    border-radius:6px; font-weight:bold; cursor:pointer;
+  }
 </style>
 </head>
 <body>
@@ -26,10 +47,20 @@
     <div id="agendaMsg" class="msg">Agenda não configurada.</div>
   </section>
 
-  <section class="card">
+  <section class="card" id="camCard">
     <span class="tag">Câmera</span>
+    <button id="cfgBtn" type="button" title="Configurar login local da câmera">Login</button>
     <img id="cam" alt="Câmera" hidden>
     <div id="camMsg" class="msg">Conectando à câmera…</div>
+    <div id="camLogin" class="msg" hidden>
+      <form class="login-box" id="loginForm">
+        <strong style="color:var(--text);font-size:14px;">Acesso local à câmera</strong>
+        <span style="font-size:12px;">Salvo apenas neste navegador</span>
+        <input type="text" id="camUser" placeholder="Usuário (ex: admin)" required>
+        <input type="password" id="camPass" placeholder="Senha" required>
+        <button type="submit">Salvar e conectar</button>
+      </form>
+    </div>
   </section>
 
   <section class="card">
@@ -42,41 +73,107 @@
 <script>
   // ===== CONFIGURAÇÕES DO PAINEL =====
   const CALENDAR_URL = "https://outlook.office365.com/owa/calendar/8d52ee2b21334f289618adbd21040619@sistemafiep.org.br/a963dd084c9e48a8b7281a55dc69411410467635187235794292/calendar.html";
-  const CAM_URL = "http://192.168.65.121:8080/stream/getvideo";
+  const CAM_PROXY_URL = "http://localhost:8000/cam";
   const YOUTUBE_VIDEO_ID = "kPAL45DqaAM";
   // ===================================
 
-  // Relógio do canto da tela
   const clock = document.getElementById('clock');
   const tick = () => clock.textContent = new Intl.DateTimeFormat('pt-BR', { dateStyle:'short', timeStyle:'short' }).format(new Date());
   tick(); setInterval(tick, 15000);
 
-  // Agenda corporativa
   if (CALENDAR_URL) {
     const f = document.getElementById('agenda');
     f.src = CALENDAR_URL; f.hidden = false;
     document.getElementById('agendaMsg').hidden = true;
   }
 
-  // Câmera principal (stream MJPEG com reconexão automática)
-  const cam = document.getElementById('cam'), camMsg = document.getElementById('camMsg');
-  function connectCam() {
-    cam.onload = () => { cam.hidden = false; camMsg.hidden = true; };
-    cam.onerror = () => {
-      cam.hidden = true; camMsg.hidden = false;
-      camMsg.textContent = 'Sem sinal da câmera. Tentando de novo…';
-      setTimeout(connectCam, 8000);
-    };
-    cam.src = CAM_URL + '?t=' + Date.now();
+  const cam = document.getElementById('cam');
+  const camMsg = document.getElementById('camMsg');
+  const camLogin = document.getElementById('camLogin');
+  const loginForm = document.getElementById('loginForm');
+  const cfgBtn = document.getElementById('cfgBtn');
+
+  function getCredentials() {
+    const hash = window.location.hash;
+    if (hash && hash.includes('cam=')) {
+      const pair = decodeURIComponent(hash.split('cam=')[1].split('&')[0]);
+      const idx = pair.indexOf(':');
+      if (idx > 0) {
+        const creds = { user: pair.slice(0, idx), pass: pair.slice(idx + 1) };
+        localStorage.setItem('tv_cam_creds', JSON.stringify(creds));
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+        return creds;
+      }
+    }
+    try {
+      return JSON.parse(localStorage.getItem('tv_cam_creds'));
+    } catch { return null; }
   }
+
+  let failCount = 0;
+  function connectCam() {
+    const creds = getCredentials();
+    if (!creds || !creds.user) {
+      cam.hidden = true;
+      camMsg.hidden = true;
+      camLogin.hidden = false;
+      return;
+    }
+
+    cam.onload = () => {
+      failCount = 0;
+      cam.hidden = false;
+      camMsg.hidden = true;
+      camLogin.hidden = true;
+    };
+
+    cam.onerror = () => {
+      failCount++;
+      cam.hidden = true;
+      if (failCount >= 3) {
+        camMsg.hidden = true;
+        camLogin.hidden = false;
+      } else {
+        camMsg.hidden = false;
+        camLogin.hidden = true;
+        camMsg.textContent = 'Conectando ao proxy da câmera…';
+        setTimeout(connectCam, 3000);
+      }
+    };
+
+    const query = new URLSearchParams({
+      user: creds.user,
+      pass: creds.pass,
+      t: Date.now()
+    });
+    cam.src = `${CAM_PROXY_URL}?${query.toString()}`;
+  }
+
+  loginForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const user = document.getElementById('camUser').value.trim();
+    const pass = document.getElementById('camPass').value;
+    localStorage.setItem('tv_cam_creds', JSON.stringify({ user, pass }));
+    failCount = 0;
+    camLogin.hidden = true;
+    camMsg.hidden = false;
+    camMsg.textContent = 'Conectando à câmera…';
+    connectCam();
+  });
+
+  cfgBtn.addEventListener('click', () => {
+    cam.hidden = true;
+    camMsg.hidden = true;
+    camLogin.hidden = false;
+    document.body.style.cursor = 'default';
+  });
+
   connectCam();
 
-  // Transmissão do YouTube (com origin explícito para evitar bloqueio no GitHub Pages)
   const relFrame = document.getElementById('relogioFrame');
   const originParam = encodeURIComponent(window.location.origin);
   relFrame.src = `https://www.youtube.com/embed/${YOUTUBE_VIDEO_ID}?autoplay=1&mute=1&playsinline=1&rel=0&origin=${originParam}`;
 
-  // Recarrega a página 1x por dia para limpar memória no Raspberry Pi
   setTimeout(() => location.reload(), 24 * 60 * 60 * 1000);
 </script>
 </body>
