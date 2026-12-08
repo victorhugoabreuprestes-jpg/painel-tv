@@ -92,6 +92,10 @@
   const camLogin = document.getElementById('camLogin');
   const loginForm = document.getElementById('loginForm');
   const cfgBtn = document.getElementById('cfgBtn');
+  const relFrame = document.getElementById('relogioFrame');
+
+  let camRetryTimer = null;
+  let isUnloading = false;
 
   function getCredentials() {
     const hash = window.location.hash;
@@ -112,13 +116,10 @@
 
   let failCount = 0;
   function connectCam() {
+    if (isUnloading) return;
+    clearTimeout(camRetryTimer);
+
     const creds = getCredentials();
-    if (!creds || !creds.user) {
-      cam.hidden = true;
-      camMsg.hidden = true;
-      camLogin.hidden = false;
-      return;
-    }
 
     cam.onload = () => {
       failCount = 0;
@@ -128,24 +129,25 @@
     };
 
     cam.onerror = () => {
+      if (isUnloading) return;
       failCount++;
       cam.hidden = true;
-      if (failCount >= 3) {
+      if (failCount >= 4) {
         camMsg.hidden = true;
         camLogin.hidden = false;
       } else {
         camMsg.hidden = false;
         camLogin.hidden = true;
-        camMsg.textContent = 'Conectando ao proxy da câmera…';
-        setTimeout(connectCam, 3000);
+        camMsg.textContent = 'Reconectando à câmera…';
+        camRetryTimer = setTimeout(connectCam, 4000);
       }
     };
 
-    const query = new URLSearchParams({
-      user: creds.user,
-      pass: creds.pass,
-      t: Date.now()
-    });
+    const query = new URLSearchParams({ t: Date.now() });
+    if (creds && creds.user) {
+      query.set('user', creds.user);
+      query.set('pass', creds.pass);
+    }
     cam.src = `${CAM_PROXY_URL}?${query.toString()}`;
   }
 
@@ -162,6 +164,8 @@
   });
 
   cfgBtn.addEventListener('click', () => {
+    clearTimeout(camRetryTimer);
+    cam.removeAttribute('src');
     cam.hidden = true;
     camMsg.hidden = true;
     camLogin.hidden = false;
@@ -170,11 +174,26 @@
 
   connectCam();
 
-  const relFrame = document.getElementById('relogioFrame');
-  const originParam = encodeURIComponent(window.location.origin);
-  relFrame.src = `https://www.youtube.com/embed/${YOUTUBE_VIDEO_ID}?autoplay=1&mute=1&playsinline=1&rel=0&origin=${originParam}`;
+  function loadClockStream() {
+    if (isUnloading) return;
+    const originParam = encodeURIComponent(window.location.origin);
+    relFrame.src = `https://www.youtube.com/embed/${YOUTUBE_VIDEO_ID}?autoplay=1&mute=1&playsinline=1&rel=0&origin=${originParam}&t=${Date.now()}`;
+  }
+  loadClockStream();
+  setInterval(loadClockStream, 3 * 60 * 60 * 1000);
 
-  setTimeout(() => location.reload(), 24 * 60 * 60 * 1000);
+  function cleanupStreams() {
+    isUnloading = true;
+    clearTimeout(camRetryTimer);
+    cam.removeAttribute('src');
+    relFrame.src = 'about:blank';
+  }
+  window.addEventListener('beforeunload', cleanupStreams);
+
+  setTimeout(() => {
+    cleanupStreams();
+    setTimeout(() => location.reload(), 500);
+  }, 6 * 60 * 60 * 1000);
 </script>
 </body>
 </html>
